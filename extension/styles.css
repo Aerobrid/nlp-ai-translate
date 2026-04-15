@@ -1,0 +1,127 @@
+/* Translation popup */
+.ml-translation-popup {
+  position: fixed;
+  background: white;
+  border: 2px solid #4CAF50;
+  border-radius: 12px;
+  padding: 0;
+  box-shadow: 0 8px 24px rgba(0,0,0,0.15);
+  z-index: 2147483647;
+  width: 380px;
+  max-width: calc(100vw - 20px);
+  max-height: calc(100vh - 40px);
+  display: flex;
+  flex-direction: column;
+  font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif;
+  animation: ml-slideIn 0.2s ease-out;
+}
+
+@keyframes ml-slideIn {
+  from { opacity: 0; transform: translateY(-8px); }
+  to   { opacity: 1; transform: translateY(0); }
+}
+
+/* Header — grab cursor signals draggability */
+.translation-header {
+  background: #4CAF50;
+  color: white;
+  padding: 10px 14px;
+  font-weight: 600;
+  font-size: 14px;
+  border-radius: 10px 10px 0 0;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  cursor: grab;
+  user-select: none;
+}
+
+.translation-header:active {
+  cursor: grabbing;
+}
+
+.translation-drag-handle {
+  opacity: 0.7;
+  font-size: 13px;
+  flex-shrink: 0;
+}
+
+.translation-title {
+  flex: 1;
+}
+
+.translation-close {
+  cursor: pointer;
+  font-size: 22px;
+  line-height: 1;
+  opacity: 0.8;
+  transition: opacity 0.15s;
+  flex-shrink: 0;
+}
+
+.translation-close:hover {
+  opacity: 1;
+}
+
+/* Scrollable body */
+.translation-content {
+  padding: 14px 16px;
+  overflow-y: auto;
+  flex: 1;
+}
+
+.translation-section {
+  margin-bottom: 10px;
+}
+
+.translation-label {
+  font-size: 10px;
+  color: #888;
+  text-transform: uppercase;
+  letter-spacing: 0.5px;
+  margin-bottom: 3px;
+  font-weight: 700;
+}
+
+.translation-text {
+  font-size: 14px;
+  line-height: 1.5;
+  color: #333;
+  word-break: break-word;
+}
+
+.translation-original {
+  color: #777;
+  font-style: italic;
+}
+
+.translation-arrow {
+  text-align: center;
+  color: #4CAF50;
+  margin: 6px 0;
+  font-size: 16px;
+}
+
+.translation-result {
+  font-weight: 500;
+  color: #111;
+}
+
+.translation-meta {
+  font-size: 11px;
+  color: #aaa;
+  padding: 6px 16px;
+  background: #f8f9fa;
+  border-radius: 0 0 10px 10px;
+  text-align: right;
+  flex-shrink: 0;
+}
+
+/* Error variant */
+.ml-translation-error {
+  border-color: #f44336;
+}
+
+.ml-translation-error .translation-header {
+  background: #f44336;
+}
