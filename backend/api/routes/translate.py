@@ -96,8 +96,8 @@ class FeedbackRequest(BaseModel):
 @router.post("/translate")
 @limiter.limit("30/minute")
 async def translate(
-    http_request: Request,
-    request: TranslateRequest,
+    request: Request,
+    body: TranslateRequest,
     db: Session = Depends(get_db),
 ):
     """
@@ -110,15 +110,15 @@ async def translate(
     start_time = time.time()
 
     cached_result = cache_service.get(
-        request.text, request.source_lang, request.target_lang
+        body.text, body.source_lang, body.target_lang
     )
 
     if cached_result:
         cached_result["cached"] = True
         cache_hits_total.inc()
         translation_requests_total.labels(
-            source_lang=request.source_lang,
-            target_lang=request.target_lang,
+            source_lang=body.source_lang,
+            target_lang=body.target_lang,
             status="success_cached",
         ).inc()
         return cached_result
@@ -127,21 +127,21 @@ async def translate(
 
     try:
         result = translation_service.translate(
-            text=request.text,
-            source_lang=request.source_lang,
-            target_lang=request.target_lang,
+            text=body.text,
+            source_lang=body.source_lang,
+            target_lang=body.target_lang,
         )
         result["cached"] = False
 
         translation_latency.labels(
-            source_lang=request.source_lang,
-            target_lang=request.target_lang,
+            source_lang=body.source_lang,
+            target_lang=body.target_lang,
         ).observe(time.time() - start_time)
 
         cache_service.set(
-            request.text,
-            request.source_lang,
-            request.target_lang,
+            body.text,
+            body.source_lang,
+            body.target_lang,
             result,
         )
 
@@ -150,16 +150,16 @@ async def translate(
 
         translation_record = Translation(
             request_id=request_id,
-            input_text=request.text,
+            input_text=body.text,
             translated_text=result["translation"],
-            source_lang=request.source_lang,
-            target_lang=request.target_lang,
+            source_lang=body.source_lang,
+            target_lang=body.target_lang,
             model_version=result["model_version"],
             latency_ms=result["latency_ms"],
             cached=False,
             char_count=result["char_count"],
             ip_hash=hashlib.sha256(
-                (http_request.client.host if http_request.client else "unknown").encode()
+                (request.client.host if request.client else "unknown").encode()
             ).hexdigest(),
         )
         db.add(translation_record)
@@ -168,8 +168,8 @@ async def translate(
         result["request_id"] = request_id
 
         translation_requests_total.labels(
-            source_lang=request.source_lang,
-            target_lang=request.target_lang,
+            source_lang=body.source_lang,
+            target_lang=body.target_lang,
             status="success",
         ).inc()
 
@@ -177,8 +177,8 @@ async def translate(
 
     except Exception as e:
         translation_requests_total.labels(
-            source_lang=request.source_lang,
-            target_lang=request.target_lang,
+            source_lang=body.source_lang,
+            target_lang=body.target_lang,
             status="error",
         ).inc()
         raise HTTPException(status_code=500, detail=str(e))
@@ -187,8 +187,8 @@ async def translate(
 @router.post("/batch_translate")
 @limiter.limit("10/minute")
 async def batch_translate(
-    http_request: Request,
-    request: BatchTranslateRequest,
+    request: Request,
+    body: BatchTranslateRequest,
 ):
     """
     Translate multiple texts in one request.
@@ -196,9 +196,9 @@ async def batch_translate(
     """
     try:
         translations, total_latency = translation_service.batch_translate(
-            texts=request.texts,
-            source_lang=request.source_lang,
-            target_lang=request.target_lang,
+            texts=body.texts,
+            source_lang=body.source_lang,
+            target_lang=body.target_lang,
         )
         count = len(translations)
         return {

@@ -1,5 +1,3 @@
-version: '3.8'
-
 # GPU override for docker-compose.yml.
 # Usage: docker compose -f docker-compose.yml -f docker-compose.gpu.yml up --build
 #
