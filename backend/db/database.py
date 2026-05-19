@@ -15,13 +15,19 @@ DATABASE_URL = os.getenv("DATABASE_URL", "postgresql://postgres:password@localho
 # max_overflow: Extra connections allowed beyond pool_size (temp overflow)
 # pool_pre_ping: Test connections before use (prevents "connection closed" errors)
 # pool_recycle: Recycle connections after 1 hour (prevents idle timeouts)
+connect_args = {}
+if "sqlite" in DATABASE_URL:
+    connect_args = {"check_same_thread": False}
+else:
+    connect_args = {"connect_timeout": 10}
+
 engine = create_engine(
     DATABASE_URL,
     pool_size=20,
     max_overflow=10,
     pool_pre_ping=True,
     pool_recycle=3600,
-    connect_args={"timeout": 10, "check_same_thread": False},
+    connect_args=connect_args,
 )
 
 # Log pool status for monitoring

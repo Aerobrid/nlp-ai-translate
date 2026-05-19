@@ -46,6 +46,14 @@ class CacheService:
 
             if cached:
                 logger.debug(f"Cache hit for key: {key}")
+                # Check if this hit was enabled by whitespace normalization
+                normalized_text = " ".join(text.split())
+                if normalized_text != text:
+                    try:
+                        from backend.monitoring.metrics import cache_key_normalization_hits
+                        cache_key_normalization_hits.inc()
+                    except Exception as ex:
+                        logger.warning(f"Failed to increment cache normalization hits: {ex}")
                 return json.loads(cached)
             return None
         except Exception as e:

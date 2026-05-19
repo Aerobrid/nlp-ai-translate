@@ -391,7 +391,8 @@ def test_translation_latency():
 
 def test_cache_speedup():
     """Test that cached translations are faster."""
-    text = "Hello my friend"
+    import uuid
+    text = f"Hello my friend {uuid.uuid4()}"
     
     # First request (cold cache)
     response1 = client.post("/v1/translate", json={

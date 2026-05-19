@@ -117,6 +117,28 @@ def _log_translation_to_db_sync(translation_record: Translation) -> None:
             db.close()
 
 
+def _log_batch_translations_to_db_sync(translation_records: List[Translation]) -> None:
+    """Log batch translations to database synchronously (for use in background task)."""
+    if not translation_records:
+        return
+    task_start = time.time()
+    db = None
+    try:
+        db = get_db_sync()
+        db.add_all(translation_records)
+        db.commit()
+        elapsed_ms = (time.time() - task_start) * 1000
+        background_task_duration.observe(elapsed_ms / 1000)
+        logger.debug(f"Logged {len(translation_records)} batch translations to DB in {elapsed_ms:.1f}ms")
+    except Exception as e:
+        logger.error(f"Failed to log batch translations to database: {e}")
+        if db:
+            db.rollback()
+    finally:
+        if db:
+            db.close()
+
+
 def _resolve_source_lang(text: str, source_lang: str) -> str:
     """Resolve 'auto' source language to a supported concrete code.
     
@@ -166,6 +188,12 @@ async def _check_cache_all_langs(
         if cached:
             # Mark as coming from cache lookup
             cached["source_lang_detected_from_cache"] = True
+            if "source_lang" not in cached:
+                cached["source_lang"] = src
+            if "target_lang" not in cached:
+                cached["target_lang"] = target_lang
+            if "model_version" not in cached:
+                cached["model_version"] = "unknown"
             return cached
     return None
 
@@ -221,7 +249,14 @@ async def translate(
                     cached_latency_ms = int((time.time() - start_time) * 1000)
                     cached_result["cached"] = True
                     cached_result["original_latency_ms"] = cached_result.get("latency_ms")
-                    cached_result["latency_ms"] = cached_latency_ms
+                    cached_result["latency_ms"] = max(1, cached_latency_ms)
+                    # Robust fallback
+                    if "source_lang" not in cached_result:
+                        cached_result["source_lang"] = cached_result.get("source_lang", "unknown")
+                    if "target_lang" not in cached_result:
+                        cached_result["target_lang"] = body.target_lang
+                    if "model_version" not in cached_result:
+                        cached_result["model_version"] = "unknown"
                     cache_hits_total.inc()
                     translation_requests_total.labels(
                         source_lang=cached_result.get("source_lang", "unknown"),
@@ -240,7 +275,14 @@ async def translate(
                     cached_latency_ms = int((time.time() - start_time) * 1000)
                     cached_result["cached"] = True
                     cached_result["original_latency_ms"] = cached_result.get("latency_ms")
-                    cached_result["latency_ms"] = cached_latency_ms
+                    cached_result["latency_ms"] = max(1, cached_latency_ms)
+                    # Robust fallback
+                    if "source_lang" not in cached_result:
+                        cached_result["source_lang"] = resolved_source_lang
+                    if "target_lang" not in cached_result:
+                        cached_result["target_lang"] = body.target_lang
+                    if "model_version" not in cached_result:
+                        cached_result["model_version"] = "unknown"
                     cache_hits_total.inc()
                     translation_requests_total.labels(
                         source_lang=resolved_source_lang,
@@ -334,29 +376,97 @@ async def translate(
 async def batch_translate(
     request: Request,
     body: BatchTranslateRequest,
-        background_tasks: BackgroundTasks,
-        db: Session = Depends(get_db),
-    ):
-        """
-        Translate multiple texts efficiently in one request.
-    
-        Stricter rate limiting (5/min vs 30/min for single translate)
-        to prevent resource exhaustion. Database writes in background.
-        """
+    background_tasks: BackgroundTasks,
+    db: Session = Depends(get_db),
+):
+    """
+    Translate multiple texts efficiently in one request.
+
+    Stricter rate limiting (5/min vs 30/min for single translate)
+    to prevent resource exhaustion. Database writes in background.
+    """
     try:
-        translations, total_latency = translation_service.batch_translate(
-            texts=body.texts,
-            source_lang=body.source_lang,
-            target_lang=body.target_lang,
-        )
-        count = len(translations)
+        # Initialize results array to preserve input ordering
+        final_results = [None] * len(body.texts)
+        miss_indices = []
+        
+        # Check cache for each text
+        for idx, text in enumerate(body.texts):
+            cached = cache_service.get(text, body.source_lang, body.target_lang)
+            if cached:
+                final_results[idx] = {
+                    "original": text,
+                    "translation": cached.get("translation"),
+                    "model_version": cached.get("model_version", "unknown"),
+                    "source_lang": body.source_lang,
+                    "target_lang": body.target_lang,
+                }
+            else:
+                miss_indices.append(idx)
+        
+        translation_records = []
+        total_latency = 0
+        
+        if miss_indices:
+            texts_to_translate = [body.texts[i] for i in miss_indices]
+            
+            # Run batch translation in thread pool (non-blocking)
+            loop = asyncio.get_event_loop()
+            translated_results, total_latency = await loop.run_in_executor(
+                None,
+                lambda: translation_service.batch_translate(
+                    texts=texts_to_translate,
+                    source_lang=body.source_lang,
+                    target_lang=body.target_lang,
+                )
+            )
+            
+            avg_latency_ms = total_latency // len(miss_indices)
+            
+            for original_idx, result in zip(miss_indices, translated_results):
+                final_results[original_idx] = result
+                
+                # Cache the fresh result
+                cached_val = {
+                    "translation": result["translation"],
+                    "model_version": result["model_version"],
+                    "latency_ms": avg_latency_ms,
+                    "source_lang": body.source_lang,
+                    "target_lang": body.target_lang,
+                    "char_count": len(result["original"]),
+                }
+                cache_service.set(result["original"], body.source_lang, body.target_lang, cached_val)
+                
+                # Create DB log record
+                request_id = str(uuid.uuid4())
+                translation_record = Translation(
+                    request_id=request_id,
+                    input_text=result["original"],
+                    translated_text=result["translation"],
+                    source_lang=body.source_lang,
+                    target_lang=body.target_lang,
+                    model_version=result["model_version"],
+                    latency_ms=avg_latency_ms,
+                    cached=False,
+                    char_count=len(result["original"]),
+                    ip_hash=hashlib.sha256(
+                        (request.client.host if request.client else "unknown").encode()
+                    ).hexdigest(),
+                )
+                translation_records.append(translation_record)
+            
+            # Log to database in background (non-blocking)
+            background_tasks.add_task(_log_batch_translations_to_db_sync, translation_records)
+            
+        count = len(final_results)
         return {
-            "translations": translations,
+            "translations": final_results,
             "count": count,
             "total_latency_ms": total_latency,
             "avg_latency_ms": total_latency // count if count else 0,
         }
     except Exception as e:
+        logger.error(f"Batch translation error: {e}")
         raise HTTPException(status_code=500, detail=str(e))
 
 

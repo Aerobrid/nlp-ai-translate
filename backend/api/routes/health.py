@@ -2,9 +2,10 @@ from fastapi import APIRouter, Depends
 from sqlalchemy.orm import Session
 from sqlalchemy import text
 from backend.services.cache_service import cache_service
-from backend.db.database import get_db
+from backend.db.database import get_db, engine
 from prometheus_client import generate_latest, CONTENT_TYPE_LATEST
 from fastapi.responses import Response
+from backend.monitoring.metrics import database_connection_pool_usage
 
 router = APIRouter(tags=["health"])
 
@@ -46,6 +47,14 @@ async def health_check(db: Session = Depends(get_db)):
 @router.get("/metrics")
 async def get_metrics():
     """Prometheus metrics endpoint."""
+    if hasattr(engine, "pool"):
+        try:
+            checkedout = engine.pool.checkedout()
+            size = engine.pool.size()
+            if size > 0:
+                database_connection_pool_usage.set(checkedout / size)
+        except Exception:
+            pass
     return Response(
         content=generate_latest(),
         media_type=CONTENT_TYPE_LATEST

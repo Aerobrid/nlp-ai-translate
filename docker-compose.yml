@@ -19,6 +19,7 @@ services:
       - prometheus_data:/prometheus
       - grafana_storage:/var/lib/grafana
       - mlflow_data:/mlflow
+      - hf_cache:/root/.cache
     depends_on:
       - db
       - redis
@@ -54,6 +55,7 @@ volumes:
   prometheus_data:
   grafana_storage:
   mlflow_data:
+  hf_cache:
 
 networks:
   translation-network:
