@@ -1,0 +1,43 @@
+FROM python:3.11-slim
+
+WORKDIR /app
+
+ENV PYTHONUNBUFFERED=1
+
+# Install system dependencies (redis, prometheus, supervisor, build tools)
+RUN apt-get update && apt-get install -y --no-install-recommends \
+    gcc \
+    git \
+    curl \
+    wget \
+    prometheus \
+    supervisor \
+    && rm -rf /var/lib/apt/lists/*
+
+# Download and install Grafana binary
+RUN mkdir -p /opt/grafana && \
+    wget -q https://dl.grafana.com/oss/release/grafana-11.1.0.linux-amd64.tar.gz -O /tmp/grafana.tar.gz && \
+    tar -xzf /tmp/grafana.tar.gz -C /opt/grafana --strip-components=1 && \
+    rm /tmp/grafana.tar.gz && \
+    mkdir -p /var/lib/grafana && \
+    mkdir -p /var/log/grafana
+
+# Install Python deps (includes mlflow)
+COPY requirements.txt .
+RUN pip install --no-cache-dir -r requirements.txt && \
+    pip install --no-cache-dir mlflow
+
+# Copy application code, monitoring config, and supervisor config
+COPY backend/ ./backend/
+COPY ml/ ./ml/
+COPY monitoring/ ./monitoring/
+COPY supervisord.conf /etc/supervisor/conf.d/supervisord.conf
+
+# Create logging directories
+RUN mkdir -p /var/log/services
+
+# Expose all service ports
+EXPOSE 8000 6379 9090 3000 5000
+
+# Run supervisord to manage all services
+CMD ["supervisord", "-c", "/etc/supervisor/conf.d/supervisord.conf"]

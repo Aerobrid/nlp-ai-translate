@@ -387,8 +387,8 @@
     },
     {
       "datasource": {
-        "type": "prometheus",
-        "uid": "cfmd02sa19p1ca"
+        "name": "Prometheus",
+        "type": "prometheus"
       },
       "fieldConfig": {
         "defaults": {
@@ -446,10 +446,6 @@
       "pluginVersion": "11.1.0",
       "targets": [
         {
-          "datasource": {
-            "type": "prometheus",
-            "uid": "cfmd02sa19p1ca"
-          },
           "editorMode": "code",
           "expr": "cache_hits_total{job=\"$job\"} / (cache_hits_total{job=\"$job\"} + cache_misses_total{job=\"$job\"})",
           "legendFormat": "cache hit ratio",
@@ -1061,8 +1057,8 @@
           "value": "translation-api"
         },
         "datasource": {
-          "type": "prometheus",
-          "uid": "cfmd02sa19p1ca"
+          "name": "Prometheus",
+          "type": "prometheus"
         },
         "definition": "label_values(up, job)",
         "hide": 0,

@@ -44,7 +44,7 @@ async def detect_language(request: DetectRequest):
     except LangDetectException:
         raise HTTPException(
             status_code=422,
-            detail="Could not detect language — provide more text or more distinctive content",
+            detail="Could not detect language —> provide more text or more distinctive content",
         )
 
     normalized = LANG_NORMALIZE.get(raw, raw)

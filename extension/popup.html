@@ -37,6 +37,16 @@
       background: white;
     }
 
+    input {
+      width: 100%;
+      padding: 8px 12px;
+      border: 1px solid #ddd;
+      border-radius: 4px;
+      font-size: 14px;
+      box-sizing: border-box;
+      background: white;
+    }
+
     button {
       width: 100%;
       padding: 10px;
@@ -103,6 +113,7 @@
   <div class="setting-group">
     <label for="sourceLang">Source Language:</label>
     <select id="sourceLang">
+      <option value="auto">Auto detect</option>
       <option value="en">English</option>
       <option value="es">Spanish</option>
       <option value="fr">French</option>
@@ -124,6 +135,11 @@
     </select>
   </div>
 
+  <div class="setting-group">
+    <label for="apiUrl">API Endpoint:</label>
+    <input id="apiUrl" type="text" placeholder="http://localhost:8000">
+  </div>
+
   <button id="saveBtn">Save Settings</button>
 
   <div id="status"></div>
@@ -132,7 +148,7 @@
     <h3>How to Use:</h3>
     <ul>
       <li>Highlight text &rarr; Right-click &rarr; Translate</li>
-      <li>Right-click anywhere &rarr; Translate entire page</li>
+      <li>Set API endpoint for local or VPS deployment</li>
     </ul>
   </div>
 

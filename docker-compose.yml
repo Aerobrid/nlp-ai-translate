@@ -2,52 +2,59 @@ services:
   api:
     build:
       context: .
-      dockerfile: Dockerfile
+      dockerfile: Dockerfile.prod
     container_name: translation-api
+    restart: unless-stopped
     ports:
       - "8000:8000"  # FastAPI
-      - "6379:6379"  # Redis
       - "9090:9090"  # Prometheus
       - "3000:3000"  # Grafana
       - "5000:5000"  # MLflow
+    environment:
+      - DATABASE_URL=postgresql://${POSTGRES_USER:-postgres}:${POSTGRES_PASSWORD:-postgres}@db:5432/${POSTGRES_DB:-translation_db}
+      - REDIS_URL=redis://redis:6379
+      - PYTHONUNBUFFERED=1
     volumes:
-      - ./backend:/app/backend
-      - ./ml:/app/ml
       - ./monitoring:/app/monitoring
       - prometheus_data:/prometheus
+      - grafana_storage:/var/lib/grafana
       - mlflow_data:/mlflow
-      - grafana_storage:/grafana/storage
-      - ./supervisord.conf:/etc/supervisor/conf.d/supervisord.conf:ro
-    environment:
-      - DATABASE_URL=postgresql://postgres:password@db:5432/translation_db
-      - REDIS_URL=redis://127.0.0.1:6379
-      - PYTHONUNBUFFERED=1
     depends_on:
       - db
+      - redis
     networks:
       - translation-network
 
   db:
-    image: postgres:15-alpine
+    image: postgres:16-alpine
     container_name: translation-db
+    restart: unless-stopped
     environment:
-      POSTGRES_DB: translation_db
-      POSTGRES_USER: postgres
-      POSTGRES_PASSWORD: password
-    ports:
-      - "5432:5432"
+      - POSTGRES_DB=${POSTGRES_DB:-translation_db}
+      - POSTGRES_USER=${POSTGRES_USER:-postgres}
+      - POSTGRES_PASSWORD=${POSTGRES_PASSWORD:-postgres}
     volumes:
       - postgres_data:/var/lib/postgresql/data
     networks:
       - translation-network
 
+  redis:
+    image: redis:7-alpine
+    container_name: translation-redis
+    restart: unless-stopped
+    command: ["redis-server", "--save", "60", "1", "--appendonly", "yes"]
+    volumes:
+      - redis_data:/data
+    networks:
+      - translation-network
+
 volumes:
   postgres_data:
+  redis_data:
   prometheus_data:
-  mlflow_data:
   grafana_storage:
+  mlflow_data:
 
 networks:
   translation-network:
     driver: bridge
-

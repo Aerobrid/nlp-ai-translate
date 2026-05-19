@@ -3,6 +3,7 @@ import torch
 from typing import Dict, List, Tuple
 import time
 import logging
+import re
 
 logging.basicConfig(level=logging.INFO)
 logger = logging.getLogger(__name__)
@@ -25,8 +26,8 @@ class TranslationService:
             "de-en": {"name": "Helsinki-NLP/opus-mt-de-en", "version": "v1.0"},
             "en-zh": {"name": "Helsinki-NLP/opus-mt-en-zh", "version": "v1.0"},
             "zh-en": {"name": "Helsinki-NLP/opus-mt-zh-en", "version": "v1.0"},
-            "en-ja": {"name": "Helsinki-NLP/opus-mt-en-jap", "version": "v1.0"},
-            "ja-en": {"name": "Helsinki-NLP/opus-mt-jap-en", "version": "v1.0"},
+            "en-ja": {"name": "Helsinki-NLP/opus-mt-en-ja", "version": "v1.1"},
+            "ja-en": {"name": "Helsinki-NLP/opus-mt-ja-en", "version": "v1.1"},
         }
 
         self.device = "cuda" if torch.cuda.is_available() else "cpu"
@@ -63,7 +64,7 @@ class TranslationService:
         text: str,
         source_lang: str,
         target_lang: str,
-        max_length: int = 512
+        max_length: int = 256
     ) -> Dict:
         """
         Translate text with timing and version tracking.
@@ -86,14 +87,21 @@ class TranslationService:
         # Load model/pipeline
         translator = self.load_model(lang_pair)
 
-        # Translate.
-        # max_new_tokens controls *output* length only — independent of input length.
-        # truncation=True silently clips inputs > model's 512-token encoder limit.
-        # (Using max_length here would cap input+output combined, causing degeneration
-        #  on long inputs like the "betbetbet" repetition bug.)
         try:
-            result = translator(text, max_new_tokens=max_length, truncation=True)
-            translation = result[0]["translation_text"]
+            chunks = self._split_text(text)
+            if len(chunks) == 1:
+                result = translator(chunks[0], max_new_tokens=max_length, truncation=True)
+                translation = result[0]["translation_text"]
+            else:
+                # Bound generation per chunk to avoid repetitive degeneration on long inputs.
+                results = translator(
+                    chunks,
+                    max_new_tokens=max_length,
+                    truncation=True,
+                    batch_size=4,
+                )
+                translated_chunks = [r["translation_text"].strip() for r in results]
+                translation = self._join_chunks(translated_chunks, target_lang)
         except Exception as e:
             logger.error(f"Translation failed: {e}")
             raise
@@ -142,6 +150,47 @@ class TranslationService:
             "source_lang": source_lang,
             "target_lang": target_lang
         } for text, translation in zip(texts, translations)], total_latency_ms
+
+    def _split_text(self, text: str, max_chunk_chars: int = 600) -> List[str]:
+        """Split long text into sentence-like chunks to improve quality and latency."""
+        cleaned = text.strip()
+        if len(cleaned) <= max_chunk_chars:
+            return [cleaned]
+
+        parts = re.split(r"(?<=[.!?。！？])\s+|\n+", cleaned)
+        parts = [p.strip() for p in parts if p and p.strip()]
+        if not parts:
+            return [cleaned]
+
+        chunks: List[str] = []
+        current = ""
+        for part in parts:
+            if len(part) > max_chunk_chars:
+                if current:
+                    chunks.append(current)
+                    current = ""
+                for i in range(0, len(part), max_chunk_chars):
+                    chunks.append(part[i:i + max_chunk_chars])
+                continue
+
+            candidate = f"{current} {part}".strip() if current else part
+            if len(candidate) <= max_chunk_chars:
+                current = candidate
+            else:
+                if current:
+                    chunks.append(current)
+                current = part
+
+        if current:
+            chunks.append(current)
+
+        return chunks if chunks else [cleaned]
+
+    def _join_chunks(self, chunks: List[str], target_lang: str) -> str:
+        """Join translated chunks without damaging CJK spacing."""
+        if target_lang in {"ja", "zh"}:
+            return "".join(chunks)
+        return " ".join(c for c in chunks if c).strip()
 
     def get_available_languages(self) -> List[str]:
         """Get list of supported languages."""

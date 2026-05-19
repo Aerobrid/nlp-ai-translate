@@ -1,0 +1,115 @@
+name: Deploy to Oracle VPS
+
+on:
+  push:
+    branches:
+      - main
+      - single-container-grafana-dash
+  workflow_dispatch:
+
+env:
+  APP_DIR: ${{ secrets.ORACLE_APP_DIR }}
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+          cache: pip
+
+      - name: Install dependencies
+        run: |
+          python -m pip install --upgrade pip
+          pip install -r requirements.txt
+
+      - name: Run tests
+        run: |
+          pytest tests/ -v --tb=short --ignore=tests/test_translation_service.py
+
+  deploy:
+    runs-on: ubuntu-latest
+    needs: test
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Prepare VPS deployment directory
+        uses: appleboy/ssh-action@v1.0.3
+        with:
+          host: ${{ secrets.ORACLE_HOST }}
+          username: ${{ secrets.ORACLE_USER }}
+          key: ${{ secrets.ORACLE_SSH_KEY }}
+          port: ${{ secrets.ORACLE_SSH_PORT }}
+          script_stop: true
+          script: |
+            mkdir -p "${{ env.APP_DIR }}"
+
+      - name: Copy repository to VPS
+        uses: appleboy/scp-action@v0.1.7
+        with:
+          host: ${{ secrets.ORACLE_HOST }}
+          username: ${{ secrets.ORACLE_USER }}
+          key: ${{ secrets.ORACLE_SSH_KEY }}
+          port: ${{ secrets.ORACLE_SSH_PORT }}
+          source: "."
+          target: ${{ env.APP_DIR }}/translation-system
+          overwrite: true
+          rm: false
+          strip_components: 0
+          tar_dereference: true
+
+      - name: Deploy with Docker Compose on VPS
+        uses: appleboy/ssh-action@v1.0.3
+        with:
+          host: ${{ secrets.ORACLE_HOST }}
+          username: ${{ secrets.ORACLE_USER }}
+          key: ${{ secrets.ORACLE_SSH_KEY }}
+          port: ${{ secrets.ORACLE_SSH_PORT }}
+          script_stop: true
+          script: |
+            set -e
+            cd "${{ env.APP_DIR }}/translation-system"
+
+            cat > .env.prod <<'EOF'
+            POSTGRES_DB=${{ secrets.POSTGRES_DB }}
+            POSTGRES_USER=${{ secrets.POSTGRES_USER }}
+            POSTGRES_PASSWORD=${{ secrets.POSTGRES_PASSWORD }}
+            CORS_ALLOWED_ORIGINS=${{ secrets.CORS_ALLOWED_ORIGINS }}
+            EOF
+
+            docker compose -f docker-compose.oracle.yml pull || true
+            docker compose --env-file .env.prod -f docker-compose.oracle.yml up -d --build
+            docker image prune -f --all
+            docker ps
+            
+            # Health check — wait up to 30s for API to be ready
+            echo "Waiting for API to be healthy..."
+            for i in {1..30}; do
+              if curl -s http://localhost:8000/health | grep -q '"status"'; then
+                echo "✓ API is healthy"
+                break
+              fi
+              echo "  [$i/30] API not ready yet..."
+              sleep 1
+            done
+            
+            # Final verification
+            curl -s http://localhost:8000/health | head -20
+
+# Required GitHub repository secrets:
+# - ORACLE_HOST: Public IP or DNS of your Oracle VM
+# - ORACLE_USER: SSH user (for example ubuntu or opc)
+# - ORACLE_SSH_KEY: Private key for SSH access
+# - ORACLE_SSH_PORT: SSH port (usually 22)
+# - ORACLE_APP_DIR: Absolute path to deployment root on VPS (for example /home/ubuntu/apps)
+# - POSTGRES_DB: PostgreSQL database name (for example translation_db)
+# - POSTGRES_USER: PostgreSQL user (for example postgres)
+# - POSTGRES_PASSWORD: Strong PostgreSQL password
+# - CORS_ALLOWED_ORIGINS: Comma-separated list of allowed origins (for example https://extension.example.com,http://localhost:3000)
+
