@@ -2,7 +2,7 @@ import redis
 import json
 import hashlib
 import os
-from typing import Optional, Dict
+from typing import Optional, Dict, Any, cast
 import logging
 
 logger = logging.getLogger(__name__)
@@ -10,10 +10,13 @@ logger = logging.getLogger(__name__)
 class CacheService:
     """Redis-based caching for translations."""
 
-    def __init__(self, redis_url: str = None):
+    def __init__(self, redis_url: Optional[str] = None):
         redis_url = redis_url or os.getenv("REDIS_URL", "redis://localhost:6379")
         try:
-            self.redis_client = redis.from_url(redis_url, decode_responses=True)
+            self.redis_client: Optional[redis.Redis] = cast(
+                redis.Redis,
+                redis.from_url(redis_url, decode_responses=True),
+            )
             self.redis_client.ping()
             self.ttl = 86400 * 7  # 7 days
             logger.info("Cache service connected to Redis")
@@ -22,8 +25,14 @@ class CacheService:
             self.redis_client = None
 
     def _generate_key(self, text: str, source_lang: str, target_lang: str) -> str:
-        """Generate cache key from input parameters."""
-        content = f"{text}:{source_lang}:{target_lang}"
+        """Generate cache key from input parameters.
+        
+        Normalizes whitespace to maximize cache hit rate:
+        'hello  world' (2 spaces) and 'hello world' (1 space) produce same key.
+        """
+        # Normalize whitespace: collapse multiple spaces, strip leading/trailing
+        normalized_text = " ".join(text.split())
+        content = f"{normalized_text}:{source_lang}:{target_lang}"
         return f"trans:{hashlib.md5(content.encode()).hexdigest()}"
 
     def get(self, text: str, source_lang: str, target_lang: str) -> Optional[Dict]:
@@ -33,14 +42,14 @@ class CacheService:
 
         try:
             key = self._generate_key(text, source_lang, target_lang)
-            cached = self.redis_client.get(key)
+            cached = cast(Optional[str], self.redis_client.get(key))
 
             if cached:
-                logger.info(f"Cache hit for key: {key}")
+                logger.debug(f"Cache hit for key: {key}")
                 return json.loads(cached)
             return None
         except Exception as e:
-            logger.error(f"Cache get error: {e}")
+            logger.warning(f"Cache get error (continuing without cache): {e}")
             return None
 
     def set(self, text: str, source_lang: str, target_lang: str, result: Dict):
@@ -51,9 +60,9 @@ class CacheService:
         try:
             key = self._generate_key(text, source_lang, target_lang)
             self.redis_client.setex(key, self.ttl, json.dumps(result))
-            logger.info(f"Cached result for key: {key}")
+            logger.debug(f"Cached result for key: {key}")
         except Exception as e:
-            logger.error(f"Cache set error: {e}")
+            logger.warning(f"Cache set error (continuing without cache): {e}")
 
     def get_stats(self) -> Dict:
         """Get cache statistics."""
@@ -66,7 +75,7 @@ class CacheService:
             }
 
         try:
-            info = self.redis_client.info("stats")
+            info = cast(Dict[str, Any], self.redis_client.info("stats"))
             return {
                 "keyspace_hits": info.get("keyspace_hits", 0),
                 "keyspace_misses": info.get("keyspace_misses", 0),

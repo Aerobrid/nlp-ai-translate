@@ -1,4 +1,24 @@
-const API_URL = 'http://localhost:8000/v1/translate';
+const DEFAULT_API_URL = 'http://localhost:8000';
+
+function normalizeApiUrl(apiUrl) {
+  const value = (apiUrl || '').trim();
+  if (!value) {
+    return DEFAULT_API_URL;
+  }
+
+  return value
+    .replace(/\/$/, '')
+    .replace(/\/v1\/translate$/i, '')
+    .replace(/\/v1\/translate\/$/i, '');
+}
+
+async function getApiUrl() {
+  const { apiUrl } = await chrome.storage.sync.get(['apiUrl']);
+  if (typeof apiUrl === 'string' && apiUrl.trim()) {
+    return normalizeApiUrl(apiUrl);
+  }
+  return DEFAULT_API_URL;
+}
 
 // Create context menu — selection translate only
 // (Page translation removed: Helsinki-NLP CPU inference on 200 text nodes
@@ -22,7 +42,7 @@ async function handleSelectionTranslation(info, tab) {
   const selectedText = info.selectionText;
   if (!selectedText?.trim()) return;
 
-  const { sourceLang = 'en', targetLang = 'es' } = await chrome.storage.sync.get(['sourceLang', 'targetLang']);
+  const { sourceLang = 'auto', targetLang = 'es' } = await chrome.storage.sync.get(['sourceLang', 'targetLang']);
 
   try {
     const result = await translateText(selectedText, sourceLang, targetLang);
@@ -43,7 +63,10 @@ async function handleSelectionTranslation(info, tab) {
 }
 
 async function translateText(text, sourceLang, targetLang) {
-  const response = await fetch(API_URL, {
+  const apiUrl = await getApiUrl();
+  const translateUrl = `${apiUrl}/v1/translate`;
+  
+  const response = await fetch(translateUrl, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({ text, source_lang: sourceLang, target_lang: targetLang })
@@ -78,6 +101,20 @@ async function sendToTab(tabId, message) {
 
 // Single-text translation for popup/options page use
 chrome.runtime.onMessage.addListener((request, sender, sendResponse) => {
+  if (request.type === 'SET_API_URL') {
+    const value = normalizeApiUrl(request.apiUrl);
+    // Validate URL format
+    try {
+      new URL(value || DEFAULT_API_URL);
+      chrome.storage.sync.set({ apiUrl: value || DEFAULT_API_URL }, () => {
+        sendResponse({ success: true });
+      });
+    } catch (e) {
+      sendResponse({ success: false, error: 'Invalid URL format' });
+    }
+    return true;
+  }
+
   if (request.type === 'TRANSLATE_TEXT') {
     translateText(request.text, request.sourceLang, request.targetLang)
       .then(result => sendResponse({ success: true, data: result }))
