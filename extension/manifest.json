@@ -2,7 +2,7 @@
   "manifest_version": 3,
   "name": "PolyBurton",
   "version": "1.0.0",
-  "description": "Translate selected text and full pages using ML-powered API",
+  "description": "Translate selected text and images using OCR and ML-powered API",
   "permissions": [
     "storage",
     "activeTab",
