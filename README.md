@@ -87,6 +87,9 @@ Create a `.env` file (local) or configure GitHub Secrets (for CI/CD production d
 | `CORS_ALLOWED_ORIGINS`| `http://localhost:3000` | Allowed origins (e.g. frontend, extension) |
 | `CORS_ALLOW_EXTENSION`| `true` | Enables matching `chrome-extension://*` |
 | `MLFLOW_TRACKING_URI` | `http://localhost:5000` | Connection URL for MLflow logging |
+| `CACHE_TTL` | `259200` (3 days) | Time-to-Live (in seconds) for translation cache in Redis |
+| `DB_RETENTION_DAYS` | `30` | Number of days to keep translation logs and user feedback |
+
 
 ---
 
@@ -216,3 +219,29 @@ To protect your production API and prevent unauthorized access, configure CORS:
 * **High-Resolution Metrics**: Custom Prometheus histogram buckets minimize linear interpolation errors in Grafana (accurate to 0.5s intervals).
 * **Automatic Pre-warming**: Common translations (`en-es`, `es-en`, `en-fr`, `fr-en`) are cached in memory during app start.
 * **Cache Key Normalization**: Strips extra whitespace, normalizes casing, and bypasses language detection entirely on cache hits.
+
+---
+
+## Production Storage & Resource Management
+
+To ensure zero-crash operations when the extension scales to thousands of concurrent active users, the backend uses aggressive, self-managing resource caps and automated data eviction policies:
+
+### 1. Redis Cache Volume
+* **Capacity Cap**: Bound to **250 MB** of host RAM/disk storage via `--maxmemory 250mb`.
+* **Zero-Crash Eviction**: Configured with `--maxmemory-policy allkeys-lru`. If the memory cap is hit, Redis will evict the Least Recently Used (LRU) translation keys to make room for new translations instead of throwing out-of-memory errors or crashing the API.
+* **Cache Time-to-Live (TTL)**: Configured via the `CACHE_TTL` environment variable (default: `259200` seconds / 3 days). Entries older than this automatically expire.
+
+### 2. PostgreSQL Log Database
+* **Automated Row Pruning**: A lightweight background task runs daily inside the FastAPI container, deleting all database records (translations and feedback) older than `DB_RETENTION_DAYS` (default: `30` days).
+* **Volume Stability**: This guarantees database storage size will flatline and stabilize after 30 days of activity. Even under massive traffic, text logging overhead is kept within a predictable, small budget (usually < 2 GB).
+
+### 3. Prometheus Metrics Volume
+* **Cap Limits**: Enforces a rolling retention window of **7 days** and a max storage limit of **500 MB** via `--storage.tsdb.retention.time=7d --storage.tsdb.retention.size=500MB`.
+* **Volume Stability**: Prometheus automatically deletes older blocks when thresholds are exceeded, ensuring the metrics volume never exceeds ~500 MB.
+
+### 4. Hugging Face Weights Cache (`hf_cache`)
+* **Bounded Growth**: Hugging Face models (approx. 300MB per language pair) are only downloaded on-demand when a user requests translation between that specific pair. Once the supported language pairs are cached locally, **growth stops entirely**. It will never grow indefinitely.
+
+### 5. API Container Image Size
+* **Lightweight Footprint**: The API Docker image is compiled using PyTorch CPU-only wheels (`torch==2.1.0+cpu` from `--extra-index-url https://download.pytorch.org/whl/cpu`). This avoids downloading ~2.5 GB of unused CUDA GPU binaries, reducing the final container image size from **10.53 GB** down to **3.94 GB**.
+
