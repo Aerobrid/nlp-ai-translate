@@ -121,6 +121,48 @@ async def startup_event():
     # Schedule warm-up as background task (non-blocking)
     asyncio.create_task(warm_models())
 
+    # Clean up old database records periodically (e.g. daily, keeping last N days)
+    async def run_db_cleanup():
+        db_retention_days = int(os.getenv("DB_RETENTION_DAYS", "30"))
+        if db_retention_days <= 0:
+            logger.info("DB retention is disabled or set to <= 0. Skipping cleanup.")
+            return
+
+        logger.info(f"Database cleanup worker started (Retention: {db_retention_days} days)")
+        # Wait a small bit after startup to avoid slowing down immediate API readiness
+        await asyncio.sleep(10)
+        while True:
+            try:
+                from datetime import datetime, timedelta
+                from backend.db.database import get_db_sync
+                from backend.db.models import Translation, Feedback
+                
+                db = get_db_sync()
+                try:
+                    cutoff_date = datetime.utcnow() - timedelta(days=db_retention_days)
+                    # Clean up old translations
+                    deleted_trans = db.query(Translation).filter(Translation.created_at < cutoff_date).delete()
+                    # Clean up old feedback
+                    deleted_feedback = db.query(Feedback).filter(Feedback.created_at < cutoff_date).delete()
+                    
+                    db.commit()
+                    if deleted_trans > 0 or deleted_feedback > 0:
+                        logger.info(
+                            f"Database cleanup: removed {deleted_trans} old translations and "
+                            f"{deleted_feedback} old feedback records older than {cutoff_date}"
+                        )
+                finally:
+                    db.close()
+            except Exception as e:
+                logger.error(f"Error in DB cleanup task: {e}")
+            
+            # Sleep for 24 hours
+            await asyncio.sleep(86400)
+
+    # Schedule DB cleanup as background task (non-blocking)
+    asyncio.create_task(run_db_cleanup())
+
+
 
 @app.on_event("shutdown")
 async def shutdown_event():

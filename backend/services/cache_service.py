@@ -18,8 +18,8 @@ class CacheService:
                 redis.from_url(redis_url, decode_responses=True),
             )
             self.redis_client.ping()
-            self.ttl = 86400 * 7  # 7 days
-            logger.info("Cache service connected to Redis")
+            self.ttl = int(os.getenv("CACHE_TTL", str(86400 * 3)))  # default to 3 days
+            logger.info(f"Cache service connected to Redis (TTL: {self.ttl}s)")
         except Exception as e:
             logger.warning(f"Redis connection failed: {e}. Cache disabled.")
             self.redis_client = None
