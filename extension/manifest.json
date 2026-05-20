@@ -1,6 +1,6 @@
 {
   "manifest_version": 3,
-  "name": "ML Translation Extension",
+  "name": "PolyBurton",
   "version": "1.0.0",
   "description": "Translate selected text and full pages using ML-powered API",
   "permissions": [
