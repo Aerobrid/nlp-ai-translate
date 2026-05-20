@@ -22,6 +22,10 @@ from backend.monitoring.metrics import (
 )
 from backend.api.limiter import limiter
 import time
+import base64
+import io
+from PIL import Image
+import pytesseract
 
 logger = logging.getLogger(__name__)
 router = APIRouter(prefix="/v1", tags=["translation"])
@@ -91,6 +95,37 @@ class FeedbackRequest(BaseModel):
     translation_id: str = Field(..., description="UUID of translation")
     rating: int = Field(..., ge=1, le=5, description="Rating 1-5")
     comment: Optional[str] = Field(None, description="Optional comment")
+
+
+class OCRTranslateRequest(BaseModel):
+    image: str = Field(..., description="Base64 encoded image (with or without data:image/... prefix)")
+    source_lang: str = Field(
+        default="auto",
+        description='Source language code (en/es/fr/de/zh/ja) or "auto" to detect automatically',
+    )
+    target_lang: str = Field(..., description="Target language code")
+
+    @validator("image")
+    def validate_image(cls, v):
+        if not v or len(v.strip()) == 0:
+            raise ValueError("Image data cannot be empty")
+        return v.strip()
+
+    @validator("source_lang")
+    def validate_source_lang(cls, v, values):
+        if v == "auto":
+            return v
+        if v not in _SUPPORTED_LANGS:
+            raise ValueError(f"source_lang must be one of {_SUPPORTED_LANGS} or 'auto'")
+        return v
+
+    @validator("target_lang")
+    def validate_target_lang(cls, v, values):
+        if v not in _SUPPORTED_LANGS:
+            raise ValueError(f"target_lang must be one of {_SUPPORTED_LANGS}")
+        if values.get("source_lang") == v:
+            raise ValueError("source_lang and target_lang must be different")
+        return v
 
 
 def _log_translation_to_db_sync(translation_record: Translation) -> None:
@@ -499,3 +534,233 @@ async def submit_feedback(
         return {"status": "success", "message": "Feedback recorded"}
     except Exception as e:
         raise HTTPException(status_code=500, detail=str(e))
+
+
+def perform_ocr(base64_image: str, lang: str) -> str:
+    # Clean data URL prefix if present
+    if "," in base64_image:
+        base64_image = base64_image.split(",")[1]
+    
+    # Decode base64
+    image_bytes = base64.b64decode(base64_image)
+    image = Image.open(io.BytesIO(image_bytes))
+    
+    # Map target/source language code to Tesseract code
+    lang_map = {
+        "en": "eng",
+        "es": "spa",
+        "fr": "fra",
+        "de": "deu",
+        "zh": "chi_sim",
+        "ja": "jpn",
+    }
+    
+    if lang == "auto":
+        tess_lang = "eng+spa+fra+deu+chi_sim+jpn"
+    else:
+        tess_lang = lang_map.get(lang, "eng")
+    
+    return pytesseract.image_to_string(image, lang=tess_lang)
+
+
+@router.post("/ocr-translate")
+@limiter.limit("15/minute")
+async def ocr_translate(
+    request: Request,
+    body: OCRTranslateRequest,
+    background_tasks: BackgroundTasks,
+    db: Session = Depends(get_db),
+):
+    """
+    Perform OCR on a base64 encoded image and translate the extracted text.
+    """
+    start_time = time.time()
+    request_timeout = 10.0
+    
+    # 1. OCR processing (run in thread pool to prevent event loop blocking)
+    loop = asyncio.get_event_loop()
+    try:
+        extracted_text = await loop.run_in_executor(
+            None,
+            perform_ocr,
+            body.image,
+            body.source_lang
+        )
+        extracted_text = extracted_text.strip()
+    except pytesseract.TesseractNotFoundError:
+        logger.error("Tesseract OCR binary not found on the server.")
+        raise HTTPException(
+            status_code=501,
+            detail="Tesseract OCR binary not found on the server. Please install tesseract-ocr."
+        )
+    except Exception as e:
+        logger.error(f"OCR processing failed: {e}")
+        raise HTTPException(
+            status_code=500,
+            detail=f"OCR processing failed: {str(e)}"
+        )
+
+    if not extracted_text:
+        return {
+            "extracted_text": "",
+            "translation": "",
+            "source_lang": body.source_lang,
+            "target_lang": body.target_lang,
+            "model_version": "n/a",
+            "latency_ms": int((time.time() - start_time) * 1000),
+            "cached": False,
+            "char_count": 0
+        }
+
+    # 2. Re-use translation endpoints logic
+    # Normalized text for caching/translation key
+    normalized_text = " ".join(extracted_text.split())
+    dedup_key = f"{normalized_text}:{body.source_lang}:{body.target_lang}"
+    
+    async with _dedup_lock:
+        if dedup_key in _request_dedup_cache:
+            existing_future = _request_dedup_cache[dedup_key]
+            logger.debug(f"Request deduplicated (OCR): {dedup_key[:50]}...")
+            request_dedup_hits.inc()
+            try:
+                result = await asyncio.wait_for(existing_future, timeout=request_timeout)
+                return {
+                    "extracted_text": extracted_text,
+                    **result
+                }
+            except asyncio.TimeoutError:
+                raise HTTPException(status_code=504, detail="Request timeout (deduplicated)")
+        else:
+            future: asyncio.Future = asyncio.Future()
+            _request_dedup_cache[dedup_key] = future
+
+    try:
+        async def execute_translation():
+            if body.source_lang == "auto":
+                cached_result = await _check_cache_all_langs(extracted_text, body.target_lang)
+                if cached_result:
+                    cached_latency_ms = int((time.time() - start_time) * 1000)
+                    cached_result["cached"] = True
+                    cached_result["original_latency_ms"] = cached_result.get("latency_ms")
+                    cached_result["latency_ms"] = max(1, cached_latency_ms)
+                    if "source_lang" not in cached_result:
+                        cached_result["source_lang"] = cached_result.get("source_lang", "unknown")
+                    if "target_lang" not in cached_result:
+                        cached_result["target_lang"] = body.target_lang
+                    if "model_version" not in cached_result:
+                        cached_result["model_version"] = "unknown"
+                    cache_hits_total.inc()
+                    translation_requests_total.labels(
+                        source_lang=cached_result.get("source_lang", "unknown"),
+                        target_lang=body.target_lang,
+                        status="success_cached",
+                    ).inc()
+                    return cached_result
+                
+                resolved_source_lang = _resolve_source_lang(extracted_text, body.source_lang)
+            else:
+                resolved_source_lang = body.source_lang
+                cached_result = cache_service.get(
+                    extracted_text, resolved_source_lang, body.target_lang
+                )
+                if cached_result:
+                    cached_latency_ms = int((time.time() - start_time) * 1000)
+                    cached_result["cached"] = True
+                    cached_result["original_latency_ms"] = cached_result.get("latency_ms")
+                    cached_result["latency_ms"] = max(1, cached_latency_ms)
+                    if "source_lang" not in cached_result:
+                        cached_result["source_lang"] = resolved_source_lang
+                    if "target_lang" not in cached_result:
+                        cached_result["target_lang"] = body.target_lang
+                    if "model_version" not in cached_result:
+                        cached_result["model_version"] = "unknown"
+                    cache_hits_total.inc()
+                    translation_requests_total.labels(
+                        source_lang=resolved_source_lang,
+                        target_lang=body.target_lang,
+                        status="success_cached",
+                    ).inc()
+                    return cached_result
+
+            cache_misses_total.inc()
+            
+            # Run translation in thread pool (non-blocking)
+            loop = asyncio.get_event_loop()
+            result = await loop.run_in_executor(
+                None,
+                translation_service.translate,
+                extracted_text,
+                resolved_source_lang,
+                body.target_lang,
+            )
+            
+            result["cached"] = False
+            translation_latency.labels(
+                source_lang=resolved_source_lang,
+                target_lang=body.target_lang,
+            ).observe(time.time() - start_time)
+
+            cache_service.set(
+                extracted_text,
+                resolved_source_lang,
+                body.target_lang,
+                result,
+            )
+
+            request_id = str(uuid.uuid4())
+            translation_record = Translation(
+                request_id=request_id,
+                input_text=extracted_text,
+                translated_text=result["translation"],
+                source_lang=resolved_source_lang,
+                target_lang=body.target_lang,
+                model_version=result["model_version"],
+                latency_ms=result["latency_ms"],
+                cached=False,
+                char_count=result["char_count"],
+                ip_hash=hashlib.sha256(
+                    (request.client.host if request.client else "unknown").encode()
+                ).hexdigest(),
+            )
+            
+            # Log to database in background (non-blocking)
+            background_tasks.add_task(_log_translation_to_db_sync, translation_record)
+            
+            result["request_id"] = request_id
+            translation_requests_total.labels(
+                source_lang=resolved_source_lang,
+                target_lang=body.target_lang,
+                status="success",
+            ).inc()
+            return result
+            
+        result = await asyncio.wait_for(execute_translation(), timeout=request_timeout)
+        future.set_result(result)
+        return {
+            "extracted_text": extracted_text,
+            **result
+        }
+
+    except asyncio.TimeoutError:
+        translation_requests_total.labels(
+            source_lang="unknown",
+            target_lang=body.target_lang,
+            status="timeout",
+        ).inc()
+        future.set_exception(HTTPException(status_code=504, detail="Translation timeout"))
+        raise HTTPException(status_code=504, detail="Translation timeout (>10s)")
+        
+    except Exception as e:
+        translation_requests_total.labels(
+            source_lang="unknown",
+            target_lang=body.target_lang,
+            status="error",
+        ).inc()
+        future.set_exception(e)
+        logger.error(f"OCR Translation error: {e}")
+        raise HTTPException(status_code=500, detail=str(e))
+        
+    finally:
+        async with _dedup_lock:
+            _request_dedup_cache.pop(dedup_key, None)
+

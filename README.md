@@ -1,38 +1,70 @@
 # ML Translation System
 
-FastAPI + Helsinki-NLP translation backend with PostgreSQL logging, Redis cache, and a Chrome extension.
+An enterprise-grade, high-performance translation service using FastAPI, Helsinki-NLP offline models, PostgreSQL logging, and Redis caching, coupled with a lightweight Chrome Extension.
 
-Production is now Oracle VPS (Always Free) first.
-
-## Table of Contents
-
-1. Quick Start (Local Dev)
-2. Production Deployment (Oracle Free Tier VPS)
-3. GitHub Secrets for Oracle Deployment
-4. Deployment Checklist
-5. Chrome Extension Setup and Publishing
-6. Image Size
-7. Project Structure
+This system is optimized for **Oracle Cloud Always Free Tier VPS** (A1 Compute instance: 2 OCPUs / 12 GB RAM) and contains a complete local development and production-ready monitoring stack (Prometheus + Grafana + MLflow).
 
 ---
 
-## Quick Start (Local Dev)
+## Table of Contents
+1. [System Architecture](#system-architecture)
+2. [Quick Start (Local Development)](#quick-start-local-development)
+3. [Configuration & Environment Variables](#configuration--environment-variables)
+4. [Production Deployment (Oracle VPS)](#production-deployment-oracle-vps)
+5. [Monitoring & Dashboards](#monitoring--dashboards)
+6. [Chrome Extension Setup](#chrome-extension-setup)
+7. [Security Design & Hardening](#security-design--hardening)
+8. [Performance Optimizations](#performance-optimizations)
 
-Run the full local dev stack (API + local DB + local cache + dev tooling):
+---
 
-```bash
-cd translation-system
-docker compose up --build
+## System Architecture
+
+```text
+                     ┌──────────────────────────────────────────────┐
+                     │            Chrome Browser Extension          │
+                     └──────────────────────┬───────────────────────┘
+                                            │ HTTP (8000)
+                                            ▼
+┌─────────────────────────────────── translation-api ───────────────────────────────────┐
+│                                                                                       │
+│   ┌──────────────────┐       ┌──────────────────────────┐       ┌─────────────────┐   │
+│   │ FastAPI Backend  ├──────►│  Helsinki-NLP Offline    ├──────►│   MLflow (5000) │   │
+│   │ (Port 8000)      │       │  Inference Engine (CPU)  │       │   Model Drift   │   │
+│   └────────┬───────┬─┘       └──────────────────────────┘       └─────────────────┘   │
+│            │       │                                                                  │
+│            │       └───────────────────────────────┐                                  │
+│            ▼                                       ▼                                  │
+│   ┌──────────────────┐                    ┌──────────────────┐                        │
+│   │ Prometheus (9090)│◄───────────────────┤  Grafana (3000)  │                        │
+│   │ Scraper          │                    │  Dashboards      │                        │
+│   └──────────────────┘                    └──────────────────┘                        │
+└────────────┬───────────────────────────────────────┬──────────────────────────────────┘
+             │                                       │
+             ▼                                       ▼
+┌──────────────────────────┐           ┌──────────────────────────┐
+│   translation-redis      │           │      translation-db      │
+│   (Port 6379 / Internal) │           │  (Port 5432 / Internal)  │
+└──────────────────────────┘           └──────────────────────────┘
 ```
 
-Check health:
+---
 
+## Quick Start (Local Development)
+
+### 1. Launch the Stack
+Run the full local development stack (API + local DB + local cache + dev tooling):
+```bash
+docker compose up --build
+```
+Once initialized, the common language pairs (`en-es`, `es-en`, `en-fr`, `fr-en`) are automatically pre-loaded and warmed up in memory.
+
+### 2. Verify Health
 ```bash
 curl http://localhost:8000/health
 ```
 
-Translate sample text:
-
+### 3. Translate Text
 ```bash
 curl -X POST http://localhost:8000/v1/translate \
   -H "Content-Type: application/json" \
@@ -41,218 +73,146 @@ curl -X POST http://localhost:8000/v1/translate \
 
 ---
 
-## Production Deployment (Oracle Free Tier VPS)
+## Configuration & Environment Variables
 
-### Why Oracle for this project
+Create a `.env` file (local) or configure GitHub Secrets (for CI/CD production deployment).
 
-- Always Free compute is generous (A1 shapes up to 4 OCPUs/24 GB total allocation in tenancy).
-- You can run API + PostgreSQL + Redis on one VM for lowest cost and simple ops.
-- No large registry/pull chain required; build directly on the VPS via GitHub Actions.
+| Environment Variable | Default Value | Purpose / Description |
+| :--- | :--- | :--- |
+| `POSTGRES_DB` | `translation_db` | Name of the PostgreSQL database |
+| `POSTGRES_USER` | `postgres` | PostgreSQL administrative username |
+| `POSTGRES_PASSWORD` | — *(Required)* | Strong password for PostgreSQL |
+| `DATABASE_URL` | — *(Auto)* | SQLAlchemy connection DSN |
+| `REDIS_URL` | `redis://redis:6379` | Connection string for Redis cache |
+| `CORS_ALLOWED_ORIGINS`| `http://localhost:3000` | Allowed origins (e.g. frontend, extension) |
+| `CORS_ALLOW_EXTENSION`| `true` | Enables matching `chrome-extension://*` |
+| `MLFLOW_TRACKING_URI` | `http://localhost:5000` | Connection URL for MLflow logging |
 
-### Oracle Free Tier resources this deployment uses
+---
 
-If you use the setup in this repository, the deployment consumes:
+## Production Deployment (Oracle VPS)
 
-- **1 Always Free compute instance** on an A1 Flex shape
-- **1 boot volume** for the VM OS and Docker data
-- **Docker container storage** on that VM for PostgreSQL data, Redis data, and model cache
+Production deployment is fully automated via GitHub Actions utilizing `docker-compose.oracle.yml`.
 
-What it does **not** consume in Oracle Always Free if you keep the current compose file:
-
-- No Autonomous Database instance
-- No separate Oracle Redis service
-- No object storage or load balancer required for the basic setup
-
-Practical sizing:
-
-- Start with **1 OCPU / 6 GB RAM** if you want the lowest footprint
-- Use **2 OCPU / 12 GB RAM** if you want more comfortable headroom for model warmup
-- Disk usage is usually the main pressure point because model downloads and Postgres data live on the VM
-
-If you later switch PostgreSQL to Oracle Autonomous Database Free, that would consume **1 of the 2 free Autonomous DB instances** instead of local container storage.
-
-### Production architecture
-
-- Oracle VPS hosts Docker Compose services:
-  - `api` from `Dockerfile.prod`
-  - `db` (PostgreSQL)
-  - `redis`
-- CI/CD:
-  - GitHub Actions workflow `deploy-oracle-vps.yml`
-  - copies repo to VPS over SSH
-  - runs `docker compose -f docker-compose.oracle.yml up -d --build`
-
-### One-time Oracle VPS setup
-
-Provision in your Oracle home region, then SSH to the VM and run:
-
+### 1. One-Time VPS Server Setup
+SSH into your Oracle VM instance and install Docker and its compose plugin:
 ```bash
-sudo apt-get update
-sudo apt-get install -y ca-certificates curl git
-
-# Docker
+sudo apt-get update && sudo apt-get install -y ca-certificates curl git
 curl -fsSL https://get.docker.com | sudo sh
 sudo usermod -aG docker $USER
-
-# Docker Compose plugin (if not already available)
 sudo apt-get install -y docker-compose-plugin
 
-# Open app port (if UFW is enabled)
-sudo ufw allow 22
-sudo ufw allow 8000
-sudo ufw --force enable
-
-# Create deploy directory
-mkdir -p ~/apps/translation-system
+# Open essential ports via Firewall / UFW
+sudo ufw allow 22/tcp    # SSH
+sudo ufw allow 8000/tcp  # FastAPI API
+sudo ufw allow 3000/tcp  # Grafana Dashboard
+sudo ufw enable
 ```
 
-Log out and log back in once after adding your user to the docker group.
+### 2. Configure GitHub Secrets
+Add the following credentials to your repository under **Settings > Secrets and variables > Actions**:
+* `ORACLE_HOST`: Public IP of the Oracle instance.
+* `ORACLE_USER`: Typically `ubuntu` or `opc`.
+* `ORACLE_SSH_KEY`: Private SSH Key used to log into the VM.
+* `ORACLE_SSH_PORT`: `22` (default).
+* `ORACLE_APP_DIR`: Remote path on VPS, e.g., `/home/ubuntu/apps`.
+* `POSTGRES_DB`, `POSTGRES_USER`, `POSTGRES_PASSWORD`: Production DB credentials.
+* `CORS_ALLOWED_ORIGINS`: Allowed client domains.
 
-### Oracle idle instance warning
-
-Oracle may reclaim idle Always Free instances. Keep periodic traffic/health checks and backups for DB data.
-
-### How to stop it later
-
-If you want to stop spending resources temporarily:
-
-1. SSH into the VM and stop the stack:
-  ```bash
-  cd ~/apps/translation-system
-  docker compose -f docker-compose.oracle.yml down
-  ```
-2. To stop the VM itself, use the OCI Console and click **Compute > Instances > Stop**.
-3. To fully delete everything later, use **Terminate** on the instance and delete any attached block volumes you no longer need.
-
-Stopping the VM keeps the disk until you terminate it. That is usually the safest way to pause usage.
-
----
-
-## GitHub Secrets for Oracle Deployment
-
-Set these in repository settings under Actions secrets:
-
-| Secret | Example | Purpose |
-|---|---|---|
-| `ORACLE_HOST` | `203.0.113.10` | Oracle VM public IP or DNS |
-| `ORACLE_USER` | `ubuntu` or `opc` | SSH username |
-| `ORACLE_SSH_KEY` | private key text | SSH auth for workflow |
-| `ORACLE_SSH_PORT` | `22` | SSH port |
-| `ORACLE_APP_DIR` | `/home/ubuntu/apps` | Remote deployment root |
-| `POSTGRES_DB` | `translation_db` | Database name |
-| `POSTGRES_USER` | `postgres` | Database user |
-| `POSTGRES_PASSWORD` | strong password | Database password |
-
-Workflow file: `.github/workflows/deploy-oracle-vps.yml`
-
----
-
-## Deployment Checklist
-
-1. Create Oracle Always Free VM (prefer A1 shape if available).
-2. Complete one-time VPS setup commands above.
-3. Add all GitHub secrets listed in this README.
-4. Push code to branch monitored by workflow (`main` or `single-container-grafana-dash`).
-5. Open GitHub Actions, select **Deploy to Oracle VPS**, and confirm the run starts.
-6. Wait for workflow to finish and check the job logs for SSH + Docker Compose output.
-7. Verify service:
-
+### 3. Deploy
+Push updates to `main`. The CI/CD pipeline (`deploy-oracle-vps.yml`) will test the code and deploy it to the VPS:
 ```bash
-curl http://<ORACLE_HOST>:8000/health
-```
-
-8. In Chrome extension popup, set API endpoint to:
-
-```text
-http://<ORACLE_HOST>:8000/v1/translate
-```
-
-9. Reload extension in `chrome://extensions`.
-
-### Where to get the secrets
-
-Use the OCI Console and your SSH setup:
-
-- `ORACLE_HOST`: OCI Console > Compute > Instances > your instance > Public IP
-- `ORACLE_USER`: the Linux user you created on the VM (`ubuntu`, `opc`, or your custom user)
-- `ORACLE_SSH_KEY`: the private key file you use to SSH into the VM
-- `ORACLE_SSH_PORT`: usually `22`
-- `ORACLE_APP_DIR`: the path where you want the repo copied, for example `/home/ubuntu/apps`
-- `POSTGRES_DB`: pick a database name, for example `translation_db`
-- `POSTGRES_USER`: pick a username, for example `postgres`
-- `POSTGRES_PASSWORD`: create a strong password and store it only in GitHub Secrets
-
-### Creating the GitHub secrets
-
-1. Open your GitHub repository.
-2. Go to **Settings**.
-3. Open **Secrets and variables** > **Actions**.
-4. Click **New repository secret** for each secret above.
-5. Paste the value and save.
-
----
-
-## Chrome Extension Setup and Publishing
-
-### Local load
-
-1. Open `chrome://extensions/`.
-2. Enable Developer mode.
-3. Click Load unpacked.
-4. Select `extension/` folder.
-
-### Configure endpoint
-
-Open extension popup and set:
-
-- Source/target languages
-- API endpoint (new field), for example:
-  - Local: `http://localhost:8000/v1/translate`
-  - Oracle VPS: `http://<ORACLE_HOST>:8000/v1/translate`
-
-  If you want the extension to always use the same endpoint, set it once in the popup and it will be saved in Chrome sync storage.
-
-### Publish to Chrome Web Store
-
-1. Create a developer account (one-time $5 fee).
-2. Zip contents of `extension/` directory.
-3. Upload zip in Chrome Web Store Developer Dashboard.
-4. Fill listing metadata (name, description, screenshots, privacy details).
-5. Submit for review (Public or Unlisted).
-
----
-
-## Image Size
-
-| Build | Size | Use |
-|---|---|---|
-| `Dockerfile.prod` | ~2.5 GB | Production on Oracle VPS |
-| `Dockerfile` | ~12 GB | Local full dev stack only |
-
-Production image avoids pre-downloaded model weights. Models are lazy-loaded on first inference.
-
----
-
-## Project Structure
-
-```text
-translation-system/
-  .github/workflows/
-    deploy-oracle-vps.yml
-  backend/
-  extension/
-  ml/
-  tests/
-  Dockerfile
-  Dockerfile.prod
-  docker-compose.yml
-  docker-compose.oracle.yml
+git push origin main
 ```
 
 ---
 
-## Notes
+## Monitoring & Dashboards
 
-- Keep `docker-compose.yml` for rich local development.
-- Use `docker-compose.oracle.yml` only for VPS production.
-- If you later move DB to Oracle Autonomous Database, set `DATABASE_URL` in API service to that external endpoint and remove `db` from compose.
+The system exposes unified performance metrics via the API container.
+
+| Service | Port | Endpoint / Action | Credentials |
+| :--- | :--- | :--- | :--- |
+| **Translation API** | `8000` | `http://<IP>:8000/docs` | — |
+| **Grafana** | `3000` | `http://<IP>:3000` | Default: `admin` / `admin` (change on first login) |
+| **Prometheus** | `9090` | `http://<IP>:9090` | Internal Scraper |
+| **MLflow** | `5000` | `http://<IP>:5000` | Internal Drift Tracking |
+
+---
+
+## Chrome Extension Setup
+
+### 1. Load the Extension
+1. Open Google Chrome and navigate to `chrome://extensions/`.
+2. Toggle **Developer mode** in the upper-right corner.
+3. Click **Load unpacked** (top-left) and select the `extension/` directory.
+
+### 2. Configuration & Testing
+1. Click the extension toolbar icon.
+2. Select your desired Source and Target languages.
+3. Set the **API URL** (e.g. `http://localhost:8000` locally, or `http://<ORACLE_HOST>:8000` for production).
+4. Select any text on a website, right-click, and click **Translate "[selected text]"** to translate.
+
+### 3. Publishing & Custom VPS Redirection
+If you want to publish the extension to the Chrome Web Store and point all users to your Oracle VPS deployment by default:
+
+#### A. Redirect the Default API Endpoint
+By default, the extension points to `http://localhost:8000`. To change the default for the published extension:
+1. Open [extension/background.js](file:///c:/Users/Raj%20Patel/Downloads/ai_nlp_translate/translation-system/extension/background.js) and update the `DEFAULT_API_URL` constant on line 1:
+   ```javascript
+   const DEFAULT_API_URL = 'https://your-production-domain.com'; // or http://<ORACLE_HOST>:8000
+   ```
+2. Open [extension/popup.js](file:///c:/Users/Raj%20Patel/Downloads/ai_nlp_translate/translation-system/extension/popup.js) and update the `DEFAULT_API_URL` constant on line 1:
+   ```javascript
+   const DEFAULT_API_URL = 'https://your-production-domain.com'; // or http://<ORACLE_HOST>:8000
+   ```
+
+> [!WARNING]
+> **HTTPS Enforcement & Mixed Content:** If users are browsing websites that use HTTPS (which is true for almost all modern websites), Google Chrome will block fetch calls to an insecure HTTP API endpoint (like `http://<ORACLE_HOST>:8000`) due to mixed content security policies.
+> It is **highly recommended** to set up a domain name with SSL/TLS (e.g., using Nginx/Caddy and Let's Encrypt) on your Oracle VPS, exposing the API over `https://your-production-domain.com`.
+
+#### B. Configure CORS on the Backend
+To protect your production API and prevent unauthorized access, configure CORS:
+1. Retrieve your published Chrome Extension ID from the Chrome Web Store Developer Console or `chrome://extensions/`.
+2. Update the environment variables in your Oracle VPS production deployment (e.g., in `.env` or GitHub Secrets):
+   - Set `CORS_ALLOW_EXTENSION` to `true` to enable matching extension protocols.
+   - Set `CORS_ALLOWED_ORIGINS` to include your specific extension origin (e.g., `chrome-extension://your-extension-id-here`).
+
+#### C. Package the Extension
+1. Navigate to the `extension/` directory.
+2. Select all files inside the `extension/` folder ([manifest.json](file:///c:/Users/Raj%20Patel/Downloads/ai_nlp_translate/translation-system/extension/manifest.json), [background.js](file:///c:/Users/Raj%20Patel/Downloads/ai_nlp_translate/translation-system/extension/background.js), `content.js`, `popup.html`, [popup.js](file:///c:/Users/Raj%20Patel/Downloads/ai_nlp_translate/translation-system/extension/popup.js), `styles.css`, and the `icons/` directory).
+3. Compress these files into a single `.zip` file (e.g., `translation-extension.zip`).
+   > [!IMPORTANT]
+   > Make sure [manifest.json](file:///c:/Users/Raj%20Patel/Downloads/ai_nlp_translate/translation-system/extension/manifest.json) is at the **root** of the ZIP archive, and not nested inside an outer folder.
+
+#### D. Submit to the Chrome Web Store
+1. Open the [Chrome Web Store Developer Console](https://developer.chrome.com/docs/webstore/publish/).
+2. Log in and sign up for a Developer Account (requires a one-time $5 USD registration fee).
+3. Click **Add new item** in the dashboard and upload your `.zip` archive.
+4. Fill out the Store Listing details:
+   - Provide a description, screenshots, and the `icons/icon128.png` icon.
+   - Select appropriate category and languages.
+5. Provide **Privacy & Permissions justifications** for the requested permissions:
+   - `storage`: Required to save user language preferences and the API URL configuration.
+   - `activeTab` & `scripting`: Required to inject the translation modal overlay directly on the page when a user requests a translation.
+   - `contextMenus`: Required to register the "Translate..." option in the right-click menu.
+   - `<all_urls>` (host permission): Required to communicate with your custom backend API server and to inject scripts on target web pages.
+6. Submit the item for review. The approval process typically takes 1 to 3 business days.
+
+---
+
+## Security Design & Hardening
+
+* **CORS Whitelisting**: Limits access exclusively to predefined extension IDs and web app origins.
+* **Non-Blocking Write Lifecycles**: Translation logging occurs asynchronously via background tasks so that DB lock latency does not impact users.
+* **PII Protection**: User IP addresses are hashed using SHA-256 before database insertion. No client text is written to permanent logs.
+* **Container Security**: PostgreSQL and Redis instances run on isolated internal networks and are not exposed to the public internet.
+
+---
+
+## Performance Optimizations
+
+* **Persistent Weights Volume**: Docker volumes cache Hugging Face model files (`hf_cache`). Rebuilding or restarting containers does not trigger redownloading of model files.
+* **High-Resolution Metrics**: Custom Prometheus histogram buckets minimize linear interpolation errors in Grafana (accurate to 0.5s intervals).
+* **Automatic Pre-warming**: Common translations (`en-es`, `es-en`, `en-fr`, `fr-en`) are cached in memory during app start.
+* **Cache Key Normalization**: Strips extra whitespace, normalizes casing, and bypasses language detection entirely on cache hits.

@@ -42,3 +42,16 @@ document.getElementById('saveBtn').addEventListener('click', () => {
     }, 3000);
   });
 });
+
+// Snip and Translate
+document.getElementById('snipBtn').addEventListener('click', async () => {
+  const [tab] = await chrome.tabs.query({ active: true, currentWindow: true });
+  if (!tab) return;
+  
+  // Close popup immediately so it doesn't block viewport screenshot
+  window.close();
+  
+  // Send message to content script to start snipping
+  chrome.tabs.sendMessage(tab.id, { type: 'START_SNIP' });
+});
+

@@ -95,3 +95,58 @@ def test_get_language_pairs():
     data = response.json()
     assert "pairs" in data
     assert isinstance(data["pairs"], list)
+
+
+from unittest.mock import patch
+
+def test_ocr_translate_success():
+    """Test successful OCR translation using mocked pytesseract."""
+    # A tiny valid 1x1 transparent base64-encoded PNG image
+    test_image_b64 = "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg=="
+    
+    with patch("backend.api.routes.translate.pytesseract.image_to_string") as mock_ocr:
+        mock_ocr.return_value = "Hello world"
+        
+        response = client.post("/v1/ocr-translate", json={
+            "image": test_image_b64,
+            "source_lang": "en",
+            "target_lang": "es"
+        })
+        
+        assert response.status_code == 200
+        data = response.json()
+        assert data["extracted_text"] == "Hello world"
+        assert "translation" in data
+        assert data["source_lang"] == "en"
+        assert data["target_lang"] == "es"
+        assert "latency_ms" in data
+        assert "cached" in data
+
+
+def test_ocr_translate_empty_image():
+    """Test OCR translation with empty image field."""
+    response = client.post("/v1/ocr-translate", json={
+        "image": "",
+        "source_lang": "en",
+        "target_lang": "es"
+    })
+    assert response.status_code == 422
+
+
+def test_ocr_translate_tesseract_missing():
+    """Test OCR translation handling of missing Tesseract installation."""
+    test_image_b64 = "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg=="
+    
+    with patch("backend.api.routes.translate.pytesseract.image_to_string") as mock_ocr:
+        import pytesseract
+        mock_ocr.side_effect = pytesseract.TesseractNotFoundError()
+        
+        response = client.post("/v1/ocr-translate", json={
+            "image": test_image_b64,
+            "source_lang": "en",
+            "target_lang": "es"
+        })
+        
+        assert response.status_code == 501
+        assert "Tesseract OCR binary not found" in response.json()["detail"]
+

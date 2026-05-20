@@ -25,3 +25,5 @@ langdetect==1.0.9
 slowapi==0.1.9
 # Linting (also used in CI)
 ruff==0.1.9
+# OCR support
+pytesseract==0.3.10

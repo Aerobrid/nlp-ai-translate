@@ -12,6 +12,22 @@
   "host_permissions": [
     "<all_urls>"
   ],
+  "commands": {
+    "translate-highlighted": {
+      "suggested_key": {
+        "default": "Ctrl+Shift+X",
+        "mac": "MacCtrl+Shift+X"
+      },
+      "description": "Translate highlighted/selected text"
+    },
+    "snip-image": {
+      "suggested_key": {
+        "default": "Ctrl+Shift+S",
+        "mac": "MacCtrl+Shift+S"
+      },
+      "description": "Snip page region and translate (OCR)"
+    }
+  },
   "background": {
     "service_worker": "background.js"
   },

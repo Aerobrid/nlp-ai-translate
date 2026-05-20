@@ -4,7 +4,7 @@ WORKDIR /app
 
 ENV PYTHONUNBUFFERED=1
 
-# Install system dependencies (redis, prometheus, supervisor, build tools)
+# Install system dependencies (redis, prometheus, supervisor, build tools, tesseract)
 RUN apt-get update && apt-get install -y --no-install-recommends \
     gcc \
     git \
@@ -12,6 +12,13 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
     wget \
     prometheus \
     supervisor \
+    tesseract-ocr \
+    tesseract-ocr-eng \
+    tesseract-ocr-spa \
+    tesseract-ocr-fra \
+    tesseract-ocr-deu \
+    tesseract-ocr-chi-sim \
+    tesseract-ocr-jpn \
     && rm -rf /var/lib/apt/lists/*
 
 # Download and install Grafana binary

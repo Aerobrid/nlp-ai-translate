@@ -3,7 +3,7 @@
 if (!window.__mlTranslationLoaded) {
   window.__mlTranslationLoaded = true;
 
-  chrome.runtime.onMessage.addListener((message) => {
+  chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
     if (message.type === 'SHOW_TRANSLATION') {
       showTranslationPopup(
         message.original,
@@ -13,6 +13,13 @@ if (!window.__mlTranslationLoaded) {
       );
     } else if (message.type === 'SHOW_ERROR') {
       showErrorPopup(message.message);
+    } else if (message.type === 'GET_SELECTED_TEXT') {
+      sendResponse({ selectedText: window.getSelection().toString() });
+      return true;
+    } else if (message.type === 'START_SNIP') {
+      startSnipMode();
+      sendResponse({ success: true });
+      return true;
     }
   });
 
@@ -186,6 +193,233 @@ if (!window.__mlTranslationLoaded) {
     const div = document.createElement('div');
     div.textContent = text;
     return div.innerHTML;
+  }
+
+  // ── Snip OCR Mode ──────────────────────────────────────────────────────────
+
+  let loadingIndicator = null;
+
+  function showLoadingIndicator() {
+    if (loadingIndicator) loadingIndicator.remove();
+    
+    loadingIndicator = document.createElement('div');
+    loadingIndicator.id = 'ml-translation-loading';
+    loadingIndicator.style.cssText = `
+      position: fixed;
+      top: 50%;
+      left: 50%;
+      transform: translate(-50%, -50%);
+      background: rgba(0, 0, 0, 0.85);
+      color: white;
+      padding: 16px 24px;
+      border-radius: 12px;
+      font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif;
+      font-size: 15px;
+      display: flex;
+      align-items: center;
+      gap: 12px;
+      z-index: 2147483647;
+      box-shadow: 0 4px 20px rgba(0, 0, 0, 0.3);
+    `;
+    
+    loadingIndicator.innerHTML = `
+      <svg width="20" height="20" viewBox="0 0 50 50" style="animation: ml-spin 1s linear infinite;">
+        <circle cx="25" cy="25" r="20" fill="none" stroke="#4CAF50" stroke-width="5" stroke-dasharray="80 200" stroke-linecap="round"></circle>
+      </svg>
+      <span>Performing OCR & Translating...</span>
+    `;
+
+    if (!document.getElementById('ml-spin-style')) {
+      const style = document.createElement('style');
+      style.id = 'ml-spin-style';
+      style.textContent = `
+        @keyframes ml-spin {
+          0% { transform: rotate(0deg); }
+          100% { transform: rotate(360deg); }
+        }
+      `;
+      document.head.appendChild(style);
+    }
+    
+    document.body.appendChild(loadingIndicator);
+  }
+
+  function hideLoadingIndicator() {
+    if (loadingIndicator) {
+      loadingIndicator.remove();
+      loadingIndicator = null;
+    }
+  }
+
+  function cropImage(dataUrl, x, y, w, h) {
+    return new Promise((resolve, reject) => {
+      const img = new Image();
+      img.onload = () => {
+        const cropCanvas = document.createElement('canvas');
+        cropCanvas.width = w;
+        cropCanvas.height = h;
+        const cropCtx = cropCanvas.getContext('2d');
+
+        const dpr = window.devicePixelRatio || 1;
+        cropCtx.drawImage(
+          img,
+          x * dpr,
+          y * dpr,
+          w * dpr,
+          h * dpr,
+          0,
+          0,
+          w,
+          h
+        );
+        resolve(cropCanvas.toDataURL('image/png'));
+      };
+      img.onerror = (e) => reject(new Error('Failed to load captured image for cropping'));
+      img.src = dataUrl;
+    });
+  }
+
+  function startSnipMode() {
+    if (document.getElementById('ml-snip-canvas-overlay')) return;
+
+    // Create canvas overlay
+    const canvas = document.createElement('canvas');
+    canvas.id = 'ml-snip-canvas-overlay';
+    canvas.className = 'ml-snip-canvas-overlay';
+    
+    // Create instructions tooltip
+    const instructions = document.createElement('div');
+    instructions.className = 'ml-snip-instructions';
+    instructions.textContent = 'Drag a box over text to translate • Esc to cancel';
+    
+    document.body.appendChild(canvas);
+    document.body.appendChild(instructions);
+
+    const ctx = canvas.getContext('2d');
+    
+    function resizeCanvas() {
+      canvas.width = window.innerWidth;
+      canvas.height = window.innerHeight;
+      drawOverlay();
+    }
+    
+    let isDrawing = false;
+    let startX = 0, startY = 0;
+    let currentX = 0, currentY = 0;
+
+    function drawOverlay() {
+      ctx.clearRect(0, 0, canvas.width, canvas.height);
+      
+      ctx.fillStyle = 'rgba(0, 0, 0, 0.4)';
+      ctx.fillRect(0, 0, canvas.width, canvas.height);
+
+      if (isDrawing) {
+        const x = Math.min(startX, currentX);
+        const y = Math.min(startY, currentY);
+        const w = Math.abs(startX - currentX);
+        const h = Math.abs(startY - currentY);
+
+        ctx.clearRect(x, y, w, h);
+
+        ctx.strokeStyle = '#4CAF50';
+        ctx.lineWidth = 2;
+        ctx.setLineDash([6, 4]);
+        ctx.strokeRect(x, y, w, h);
+      }
+    }
+
+    resizeCanvas();
+    window.addEventListener('resize', resizeCanvas);
+
+    const onKeyDown = (e) => {
+      if (e.key === 'Escape') {
+        cleanup();
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+
+    function cleanup() {
+      window.removeEventListener('resize', resizeCanvas);
+      window.removeEventListener('keydown', onKeyDown);
+      canvas.remove();
+      instructions.remove();
+    }
+
+    canvas.addEventListener('mousedown', (e) => {
+      if (e.button !== 0) return;
+      isDrawing = true;
+      startX = e.clientX;
+      startY = e.clientY;
+      currentX = startX;
+      currentY = startY;
+      drawOverlay();
+    });
+
+    canvas.addEventListener('mousemove', (e) => {
+      if (!isDrawing) return;
+      currentX = e.clientX;
+      currentY = e.clientY;
+      drawOverlay();
+    });
+
+    canvas.addEventListener('mouseup', async (e) => {
+      if (!isDrawing) return;
+      isDrawing = false;
+      
+      const x = Math.min(startX, e.clientX);
+      const y = Math.min(startY, e.clientY);
+      const w = Math.abs(startX - e.clientX);
+      const h = Math.abs(startY - e.clientY);
+
+      cleanup();
+
+      if (w < 10 || h < 10) return;
+
+      showLoadingIndicator();
+      
+      try {
+        const response = await chrome.runtime.sendMessage({ type: 'CAPTURE_VISIBLE_TAB' });
+        if (!response || !response.dataUrl) {
+          throw new Error(response?.error || 'Could not capture browser tab.');
+        }
+
+        const croppedBase64 = await cropImage(response.dataUrl, x, y, w, h);
+        
+        const settings = await new Promise(resolve => {
+          chrome.storage.sync.get(['sourceLang', 'targetLang'], resolve);
+        });
+        const sourceLang = settings.sourceLang || 'auto';
+        const targetLang = settings.targetLang || 'es';
+
+        const ocrResult = await chrome.runtime.sendMessage({
+          type: 'OCR_TRANSLATE',
+          image: croppedBase64,
+          sourceLang,
+          targetLang
+        });
+
+        hideLoadingIndicator();
+
+        if (ocrResult.success) {
+          if (ocrResult.data.extracted_text) {
+            showTranslationPopup(
+              ocrResult.data.extracted_text,
+              ocrResult.data.translation,
+              ocrResult.data.latency_ms,
+              ocrResult.data.cached
+            );
+          } else {
+            showErrorPopup('No text detected in the selected area.');
+          }
+        } else {
+          showErrorPopup(ocrResult.error || 'OCR Translation failed.');
+        }
+      } catch (err) {
+        hideLoadingIndicator();
+        console.error(err);
+        showErrorPopup(err.message || 'Failed to capture or translate selected region.');
+      }
+    });
   }
 
 } // end __mlTranslationLoaded guard

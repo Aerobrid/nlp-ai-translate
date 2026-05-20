@@ -121,4 +121,71 @@ chrome.runtime.onMessage.addListener((request, sender, sendResponse) => {
       .catch(error => sendResponse({ success: false, error: error.message }));
     return true;
   }
+
+  if (request.type === 'CAPTURE_VISIBLE_TAB') {
+    chrome.tabs.captureVisibleTab(null, { format: 'png' }, (dataUrl) => {
+      if (chrome.runtime.lastError) {
+        sendResponse({ error: chrome.runtime.lastError.message });
+      } else {
+        sendResponse({ dataUrl });
+      }
+    });
+    return true;
+  }
+
+  if (request.type === 'OCR_TRANSLATE') {
+    ocrTranslateImage(request.image, request.sourceLang, request.targetLang)
+      .then(result => sendResponse({ success: true, data: result }))
+      .catch(error => sendResponse({ success: false, error: error.message }));
+    return true;
+  }
 });
+
+async function ocrTranslateImage(image, sourceLang, targetLang) {
+  const apiUrl = await getApiUrl();
+  const ocrUrl = `${apiUrl}/v1/ocr-translate`;
+  
+  const response = await fetch(ocrUrl, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ image, source_lang: sourceLang, target_lang: targetLang })
+  });
+
+  if (!response.ok) {
+    let detail = response.statusText;
+    try { const e = await response.json(); detail = e.detail || detail; } catch (_) {}
+    throw new Error(detail);
+  }
+
+  return response.json();
+}
+
+// Handle Extension commands (Keyboard Shortcuts)
+chrome.commands.onCommand.addListener(async (command) => {
+  const [tab] = await chrome.tabs.query({ active: true, currentWindow: true });
+  if (!tab) return;
+
+  if (command === 'translate-highlighted') {
+    try {
+      const response = await chrome.tabs.sendMessage(tab.id, { type: 'GET_SELECTED_TEXT' });
+      if (response && response.selectedText) {
+        const selectedText = response.selectedText;
+        const { sourceLang = 'auto', targetLang = 'es' } = await chrome.storage.sync.get(['sourceLang', 'targetLang']);
+        
+        const result = await translateText(selectedText, sourceLang, targetLang);
+        await sendToTab(tab.id, {
+          type: 'SHOW_TRANSLATION',
+          original: selectedText,
+          translation: result.translation,
+          latency: result.latency_ms,
+          cached: result.cached
+        });
+      }
+    } catch (error) {
+      console.error('Command translation error:', error);
+    }
+  } else if (command === 'snip-image') {
+    await sendToTab(tab.id, { type: 'START_SNIP' });
+  }
+});
+
