@@ -1,5 +1,6 @@
 const DEFAULT_API_URL = 'http://localhost:8000';
 
+// Normalize the API URL to ensure it ends with '/v1/translate' and remove trailing slashes
 function normalizeApiUrl(apiUrl) {
   const value = (apiUrl || '').trim();
   if (!value) {
@@ -12,6 +13,7 @@ function normalizeApiUrl(apiUrl) {
     .replace(/\/v1\/translate\/$/i, '');
 }
 
+// Get API URL from storage or use default if not set
 async function getApiUrl() {
   const { apiUrl } = await chrome.storage.sync.get(['apiUrl']);
   if (typeof apiUrl === 'string' && apiUrl.trim()) {
@@ -38,6 +40,7 @@ chrome.contextMenus.onClicked.addListener(async (info, tab) => {
   }
 });
 
+// Handle selection translation —> Fetch the API URL and translate the selected text and show the result in a popup or tab.
 async function handleSelectionTranslation(info, tab) {
   const selectedText = info.selectionText;
   if (!selectedText?.trim()) return;
@@ -62,6 +65,7 @@ async function handleSelectionTranslation(info, tab) {
   }
 }
 
+// Translate text using the API
 async function translateText(text, sourceLang, targetLang) {
   const apiUrl = await getApiUrl();
   const translateUrl = `${apiUrl}/v1/translate`;
@@ -140,6 +144,8 @@ chrome.runtime.onMessage.addListener((request, sender, sendResponse) => {
     return true;
   }
 });
+
+// Helper function to get the API URL from storage
 
 async function ocrTranslateImage(image, sourceLang, targetLang) {
   const apiUrl = await getApiUrl();

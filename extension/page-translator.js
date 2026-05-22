@@ -2,6 +2,7 @@
 (function() {
   'use strict';
 
+  // constants
   const MAX_TEXT_NODES = 200;
   const BATCH_SIZE = 25;
   const BATCH_TIMEOUT_MS = 60000;  // 60s hard timeout per batch

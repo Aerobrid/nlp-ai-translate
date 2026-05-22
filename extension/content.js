@@ -24,7 +24,6 @@ if (!window.__mlTranslationLoaded) {
   });
 
   // ── Translation popup ──────────────────────────────────────────────────────
-
   function showTranslationPopup(original, translation, latency, cached) {
     const existing = document.getElementById('ml-translation-popup');
     if (existing) existing.remove();
