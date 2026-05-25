@@ -1,8 +1,6 @@
 services:
   api:
-    build:
-      context: .
-      dockerfile: Dockerfile.prod
+    image: aerobrid64/nlp-ai-translate:latest
     container_name: translation-api
     restart: unless-stopped
     ports:
@@ -11,9 +9,11 @@ services:
       - "3000:3000"  # Grafana
       - "5000:5000"  # MLflow
     environment:
-      - DATABASE_URL=postgresql://${POSTGRES_USER}:${POSTGRES_PASSWORD}@db:5432/${POSTGRES_DB}
+      - DATABASE_URL=postgresql://${POSTGRES_USER:-postgres}:${POSTGRES_PASSWORD:-postgres}@db:5432/${POSTGRES_DB:-translation_db}
       - REDIS_URL=redis://redis:6379
       - PYTHONUNBUFFERED=1
+      - CACHE_TTL=259200  # 3 days
+      - DB_RETENTION_DAYS=30  # 30 days
     volumes:
       - ./monitoring:/app/monitoring
       - prometheus_data:/prometheus
@@ -31,9 +31,9 @@ services:
     container_name: translation-db
     restart: unless-stopped
     environment:
-      - POSTGRES_DB=${POSTGRES_DB}
-      - POSTGRES_USER=${POSTGRES_USER}
-      - POSTGRES_PASSWORD=${POSTGRES_PASSWORD}
+      - POSTGRES_DB=${POSTGRES_DB:-translation_db}
+      - POSTGRES_USER=${POSTGRES_USER:-postgres}
+      - POSTGRES_PASSWORD=${POSTGRES_PASSWORD:-postgres}
     volumes:
       - postgres_data:/var/lib/postgresql/data
     networks:
@@ -43,7 +43,7 @@ services:
     image: redis:7-alpine
     container_name: translation-redis
     restart: unless-stopped
-    command: ["redis-server", "--save", "60", "1", "--appendonly", "yes"]
+    command: ["redis-server", "--save", "60", "1", "--appendonly", "yes", "--maxmemory", "100mb", "--maxmemory-policy", "allkeys-lru"]
     volumes:
       - redis_data:/data
     networks:
